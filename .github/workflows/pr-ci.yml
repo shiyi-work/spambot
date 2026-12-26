@@ -54,3 +54,19 @@ jobs:
           "$envdir/venv/bin/python" -I -m pip --disable-pip-version-check install --only-binary=:all: pytest==8.4.2 pytest-socket==0.7.0
           cd backend
           "$envdir/venv/bin/python" -B -m pytest -c /dev/null -p no:cacheprovider --disable-socket -q tests/test_domain.py
+      - name: 安装锁定的管理端依赖
+        working-directory: admin-web
+        shell: bash
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/pkg" pnpm@10.33.0
+          echo "$RUNNER_TEMP/pkg/node_modules/.bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/pkg/node_modules/.bin/pnpm" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+      - name: 管理端类型检查、代码检查、单元测试和构建
+        working-directory: admin-web
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run test
+          pnpm run build
