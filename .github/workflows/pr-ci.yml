@@ -1,0 +1,56 @@
+name: Project PR CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-pr-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Project PR CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: 检出待合并的提交
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 校验提交与项目内容
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # 校验管理端及后端的清单和语法，领域测试不启动生产服务。
+          python3 -I -B - <<'PY'
+          import json
+          from pathlib import Path
+          import tomllib
+
+          root = Path("admin-web")
+          manifest = json.loads((root / "package.json").read_text())
+          if not all(manifest["scripts"].get(name) for name in ("build", "typecheck", "test")):
+              raise SystemExit("管理端脚本声明不完整")
+          if not (root / "pnpm-lock.yaml").read_text().strip():
+              raise SystemExit("缺少前端依赖锁")
+          backend = Path("backend")
+          spec = tomllib.loads((backend / "pyproject.toml").read_text())["project"]
+          locked = tomllib.loads((backend / "uv.lock").read_text())["package"]
+          if not any(p["name"] == spec["name"] and p.get("version") == spec["version"] for p in locked):
+              raise SystemExit("后端项目版本与锁文件不一致")
+          for path in (backend / "app").rglob("*.py"):
+              compile(path.read_bytes(), str(path), "exec")
+          PY
+          envdir=$(mktemp -d)
+          trap 'rm -rf -- "$envdir"' EXIT
+          python3 -I -m venv "$envdir/venv"
+          "$envdir/venv/bin/python" -I -m pip --disable-pip-version-check install --only-binary=:all: pytest==8.4.2 pytest-socket==0.7.0
+          cd backend
+          "$envdir/venv/bin/python" -B -m pytest -c /dev/null -p no:cacheprovider --disable-socket -q tests/test_domain.py
